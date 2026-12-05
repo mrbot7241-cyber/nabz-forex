@@ -287,8 +287,47 @@ FUTURES_ROWS = [
     ("YM=F", "داوجونز فیوچر"),
     ("BTC=F", "بیت‌کوین فیوچر (CME)"),
 ]
+
+# v1.16: journal-only quote rows (j:1). The app hides them from the Markets
+# tile list and uses them for the live floating P/L + the close-dialog's
+# «استفاده از قیمت لحظه‌ای» across the whole symbol catalog (spot FX codes,
+# CME palladium, world indices, crypto spots and popular US stocks). Data-only:
+# changes here go live without an app update.
+JOURNAL_ROWS = [
+    ("EURUSD=X", 1), ("GBPUSD=X", 1), ("USDJPY=X", 1), ("USDCHF=X", 1),
+    ("AUDUSD=X", 1), ("USDCAD=X", 1), ("NZDUSD=X", 1),
+    ("EURGBP=X", 1), ("EURJPY=X", 1), ("EURCHF=X", 1), ("EURAUD=X", 1),
+    ("EURCAD=X", 1), ("EURNZD=X", 1), ("GBPJPY=X", 1), ("GBPCHF=X", 1),
+    ("GBPAUD=X", 1), ("GBPCAD=X", 1), ("GBPNZD=X", 1), ("AUDJPY=X", 1),
+    ("AUDCHF=X", 1), ("AUDCAD=X", 1), ("AUDNZD=X", 1), ("NZDJPY=X", 1),
+    ("NZDCHF=X", 1), ("NZDCAD=X", 1), ("CADJPY=X", 1), ("CADCHF=X", 1),
+    ("CHFJPY=X", 1), ("USDTRY=X", 1), ("USDMXN=X", 1), ("USDZAR=X", 1),
+    ("USDSGD=X", 1), ("USDSEK=X", 1), ("USDNOK=X", 1), ("USDDKK=X", 1),
+    ("USDPLN=X", 1), ("USDHUF=X", 1), ("USDCZK=X", 1), ("USDHKD=X", 1),
+    ("USDCNH=X", 1), ("USDTHB=X", 1), ("USDINR=X", 1), ("USDBRL=X", 1),
+    ("EURTRY=X", 1), ("EURPLN=X", 1), ("EURSEK=X", 1), ("EURNOK=X", 1),
+    ("EURHUF=X", 1), ("EURCZK=X", 1), ("EURSGD=X", 1), ("EURZAR=X", 1),
+    ("GBPTRY=X", 1), ("GBPZAR=X", 1), ("GBPSGD=X", 1), ("AUDSGD=X", 1),
+    ("NZDSGD=X", 1), ("SGDJPY=X", 1), ("ZARJPY=X", 1), ("MXNJPY=X", 1),
+    ("PA=F", 1),
+    ("^FTSE", 1), ("^GDAXI", 1), ("^FCHI", 1), ("^STOXX50E", 1),
+    ("^IBEX", 1), ("FTSEMIB.MI", 1), ("^N225", 1), ("^HSI", 1),
+    ("^AXJO", 1), ("^RUT", 1), ("^VIX", 1),
+    ("BTC-USD", 1), ("ETH-USD", 1), ("XRP-USD", 1), ("LTC-USD", 1),
+    ("BCH-USD", 1), ("ADA-USD", 1), ("SOL-USD", 1), ("DOGE-USD", 1),
+    ("DOT-USD", 1), ("LINK-USD", 1), ("BNB-USD", 1), ("AVAX-USD", 1),
+    ("TRX-USD", 1), ("TON-USD", 1), ("XLM-USD", 1), ("ATOM-USD", 1),
+    ("AAPL", 1), ("MSFT", 1), ("TSLA", 1), ("NVDA", 1), ("AMZN", 1),
+    ("GOOGL", 1), ("META", 1), ("NFLX", 1), ("AMD", 1), ("INTC", 1),
+    ("BA", 1), ("JPM", 1), ("V", 1), ("MA", 1), ("WMT", 1), ("KO", 1),
+    ("MCD", 1), ("NKE", 1), ("XOM", 1), ("PFE", 1), ("DIS", 1),
+    ("BABA", 1), ("ORCL", 1), ("CRM", 1), ("UBER", 1), ("COIN", 1),
+    ("MSTR", 1), ("PYPL", 1),
+]
 try:
+    prev_futures = {row.get("s"): row for row in (out.get("futures") or []) if isinstance(row, dict) and row.get("s")}
     futures = []
+    fetched = 0
     for sym, fa_name in FUTURES_ROWS:
         try:
             req = urllib.request.Request(
@@ -303,13 +342,38 @@ try:
                 raise ValueError(f"no price for {sym}")
             change = round((price - prev) / prev * 100, 2) if prev > 0 else None
             futures.append({"s": sym, "n": fa_name, "p": round(price, 6), "c": change})
+            fetched += 1
         except Exception as error:
             print(f"futures {sym} FAILED:", error)
+    # Journal rows (j:1): fall back to the previous snapshot row when a request
+    # is throttled, so a live quote never disappears from prices.json.
+    for sym, _flag in JOURNAL_ROWS:
+        row = None
+        try:
+            req = urllib.request.Request(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1d&range=5d",
+                headers=UA,
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                meta = json.loads(resp.read().decode("utf-8"))["chart"]["result"][0]["meta"]
+            price = float(meta.get("regularMarketPrice") or 0)
+            prev = float(meta.get("chartPreviousClose") or 0)
+            if not price > 0:
+                raise ValueError(f"no price for {sym}")
+            change = round((price - prev) / prev * 100, 2) if prev > 0 else None
+            row = {"s": sym, "n": sym, "p": round(price, 6), "c": change, "j": 1}
+            fetched += 1
+        except Exception as error:
+            row = prev_futures.get(sym)
+        if row:
+            futures.append(row)
+        else:
+            print(f"journal quote {sym} FAILED:", error)
     if len(futures) >= 5:
         out["futures"] = futures
         out["futuresUpdatedAt"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         ok = True
-        print("futures OK:", len(futures), "contracts — e.g.", futures[0]["n"], futures[0]["p"])
+        print("futures OK:", len(futures), "rows", fetched, "fresh — e.g.", futures[0]["n"], futures[0]["p"])
     else:
         print("futures SKIPPED: too few contracts", len(futures))
 except Exception as error:
